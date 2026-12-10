@@ -1744,8 +1744,9 @@ function goView(view, opts) {
 const curView = () => (S.ui.current || S.ui.folder) ? null : (['timeline', 'search'].includes(S.ui.view) ? S.ui.view : 'today'); // anything else (incl. the removed Calendar) = Today
 function todayCount() { // to-dos overdue + active today, for the sidebar badge
   const t = todayISO(); let n = 0, late = 0;
-  for (const b of todoItems()) {
-    if (b.done || (!b.start && !b.end)) continue;
+  for (const [h] of todoView()) {
+    const b = datesOf(h);
+    if (h.done || (!b.start && !b.end)) continue;
     if (isLate(b)) { n++; late++; } else if (onDay(b, t)) n++;
   }
   return { n, late };
@@ -1824,9 +1825,27 @@ function renderDay(ct) {
 /* Glenn To-Do holds only what Glenn put there: items linked to Me as a task (dropped on it, typed into it, or
    linked by right-click). Items in other people's and projects' folders stay there, whatever their dates. */
 const todoItems = () => folderMembers('me').filter(x => !isNote(x) && ((x.b.text || '').trim() || x.b.file)).map(x => x.b);
+/* Dec 10 (stage 15): a to-do whose sub-bullets are all checked but one shows that one in its place, keeping the
+   to-do's rank (b.rank stays on the to-do; nothing in the note changes). Repeats down the tree. The shown bullet's
+   dates (the to-do's, if it has none) decide To rank / My order / Future. Clicking its source line gives the context. */
+function standIn(b) {
+  let x = b;
+  for (;;) {
+    if (x.done) return x;
+    const ks = kidsOf(x.id).filter(k => (k.text || '').trim() || k.file), open = ks.filter(k => !k.done);
+    if (ks.length < 2 || open.length !== 1) return x; // at least one checked, exactly one left
+    x = open[0];
+  }
+}
+const datesOf = b => { const s = standIn(b); return s.start || s.end ? s : b; };
+function todoView() { // [to-do, what to show]; a to-do gives way when the bullet it would show is itself on the list
+  const items = todoItems(), on = new Set(items.map(b => b.id));
+  return items.map(b => [b, standIn(b)]).filter(([b, s]) => s === b || !on.has(s.id));
+}
+const poolShows = (pool, id) => pool.has(id) || [...pool.values()].some(h => standIn(h).id === id);
 function todayPool(d) { // To rank + My order: undated to-dos, and dated ones overdue, active, or starting within 7 days
   const end7 = addDays(d, 7), pool = new Map();
-  for (const b of todoItems()) if (!b.done && (!(b.start || b.end) || isLate(b) || onDay(b, d) || (spanOf(b).s > d && spanOf(b).s <= end7))) pool.set(b.id, b);
+  for (const [b] of todoView()) { const t = datesOf(b); if (!b.done && (!(t.start || t.end) || isLate(t) || onDay(t, d) || (spanOf(t).s > d && spanOf(t).s <= end7))) pool.set(b.id, b); }
   return pool;
 }
 function pruneRanks(pool) { // quietly (no undo step): ranks of items that left the pool
@@ -1835,7 +1854,7 @@ function pruneRanks(pool) { // quietly (no undo step): ranks of items that left 
   if (n) save();
 }
 const byRank = (a, b) => a.rank - b.rank;
-const rankKey = b => b.start || b.end ? (isLate(b) ? '0' + b.end : '1' + spanOf(b).s) : '2' + (b.created || '');
+const rankKey = h => { const b = datesOf(h); return b.start || b.end ? (isLate(b) ? '0' + b.end : '1' + spanOf(b).s) : '2' + (h.created || ''); };
 const toRankOrder = (a, b) => rankKey(a).localeCompare(rankKey(b)); // overdue first, then by the day they matter, then undated (oldest first)
 function renderRanked(ct, d) {
   const pool = todayPool(d); pruneRanks(pool);
@@ -1860,8 +1879,8 @@ let doneAll = false;
 const DONE_LIM = 100;
 function renderLater(ct, d) {
   const end7 = addDays(d, 7), all = todoItems();
-  const future = all.filter(b => !b.done && (b.start || b.end) && spanOf(b).s > end7)
-    .sort((a, b) => spanOf(a).s.localeCompare(spanOf(b).s) || (a.created || '').localeCompare(b.created || '')).map(b => ({ b }));
+  const future = todoView().map(([h, b]) => ({ h, b, t: datesOf(h) })).filter(x => !x.h.done && (x.t.start || x.t.end) && spanOf(x.t).s > end7)
+    .sort((a, b) => spanOf(a.t).s.localeCompare(spanOf(b.t).s) || (a.h.created || '').localeCompare(b.h.created || '')).map(x => ({ b: x.b }));
   if (vHeader(ct, 'day:future', 'Future', future.length, true, false)) {
     if (future.length) vItems(ct, future, false, true); else vEmpty(ct, 'Nothing dated more than 7 days out.');
   }
@@ -1873,12 +1892,13 @@ function renderLater(ct, d) {
     if (!doneAll && done.length > DONE_LIM) { const m = navBtn('Show all ' + done.length, 'Show every checked item', () => { doneAll = true; renderMain(); }); m.style.marginTop = '10px'; ct.appendChild(m); }
   }
 }
-function rankItem(b, idxOf) { // no buttons: placing and reordering is by dragging the ⠿ handle
-  const w = el('div', 'rkit'); w.dataset.id = b.id;
+function rankItem(h, idxOf) { // no buttons: placing and reordering is by dragging the ⠿ handle
+  const w = el('div', 'rkit'); w.dataset.id = h.id; // the to-do holds the rank, even when a sub-bullet stands in for it
+  const b = standIn(h);
   const s = el('div', 'src'); s.textContent = srcLabel(b); s.title = 'Open where this was written'; s.onclick = () => goToSource(b); w.appendChild(s);
   const n = nodeEl(b, idxOf(b.containerId), true); n.dataset.root = '1'; w.appendChild(n);
-  const row = n.querySelector('.row'); if (isLate(b)) row.classList.add('late');
-  const h = el('span', 'rk'); h.textContent = '⠿'; h.title = 'Drag to set its place (on a phone: hold, then drag)'; row.insertBefore(h, row.firstChild);
+  const row = n.querySelector('.row'); if (isLate(datesOf(h))) row.classList.add('late');
+  const g = el('span', 'rk'); g.textContent = '⠿'; g.title = 'Drag to set its place (on a phone: hold, then drag)'; row.insertBefore(g, row.firstChild);
   return w;
 }
 function rankedNow() { const pool = todayPool(todayISO()); return [...pool.values()].filter(b => b.rank != null).sort(byRank); }
@@ -2827,9 +2847,9 @@ function bulletPop(b, x, y) {
     if (!snapped) { snap(); snapped = true; }
     let s = $('#pStart').value || null, en = $('#pEnd').value || null;
     if (s && en && en < s) { en = s; $('#pEnd').value = s; }
-    const was = curView() === 'today' && todayPool(todayISO()).has(b.id);
+    const was = curView() === 'today' && poolShows(todayPool(todayISO()), b.id);
     b.start = s; b.end = en; save(); renderMain();
-    if (was && !b.done && !todayPool(todayISO()).has(b.id)) toast('Moved to Future: it comes back to To rank on ' + fmt(addDays(spanOf(b).s, -7)));
+    if (was && !b.done && !poolShows(todayPool(todayISO()), b.id)) toast('Moved to Future: it comes back to To rank on ' + fmt(addDays(spanOf(b).s, -7)));
   };
   $('#pStart').onchange = apply; $('#pEnd').onchange = apply;
   $('#pLink').onchange = () => { const v = $('#pLink').value; if (!v) return; snap(); addLink(b, v); save(); closePop(); renderAll(); };
