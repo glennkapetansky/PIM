@@ -1577,7 +1577,7 @@ function renderContainer(ct, c) {
     if (!items.length) { const n = el('div', 'none'); n.textContent = 'None. Unchecked items linked to a person or project as a task, or with dates, appear here. (Right-click a tag → Make it a note to keep a linked bullet out of this list.)'; strip.appendChild(n); }
     for (const b of items) {
       const r = el('div', 'oi'); r.dataset.id = b.id; r.title = 'Click to go to the note · right-click for dates, links, move and delete';
-      const ck = el('input'); ck.type = 'checkbox'; ck.onchange = () => { snap(); b.done = true; b.doneAt = new Date().toISOString(); save(); renderSidebar(); renderMain(); };
+      const ck = el('input'); ck.type = 'checkbox'; ck.onchange = () => { snap(); b.done = true; b.doneAt = new Date().toISOString(); const up = cascadeDone(b); save(); renderSidebar(); renderMain(); cascadeToast(true, up); };
       const t = el('span', 't'); t.textContent = b.text; t.onclick = () => reveal(b.id);
       const m = el('span', 'meta'); m.innerHTML = '<span>from ' + fmt(effDate(b)) + '</span>' + metaHTML(b, 0);
       r.append(ck, t, m); strip.appendChild(r);
@@ -1842,6 +1842,25 @@ function todoView() { // [to-do, what to show]; a to-do gives way when the bulle
   const items = todoItems(), on = new Set(items.map(b => b.id));
   return items.map(b => [b, standIn(b)]).filter(([b, s]) => s === b || !on.has(s.id));
 }
+/* Stage 16: in a Glenn To-Do tree, checking the last open sub-bullet checks the bullets above it up to the to-do,
+   so the to-do lands in Done and stays in its folders' notes; unchecking a sub-bullet reopens them. Other notes: no change. */
+function cascadeDone(b) {
+  if (!b || b.isSession) return 0;
+  const todo = new Set(todoItems().map(x => x.id)), chain = [];
+  for (let p = b.parentId && S.bullets[b.parentId]; p && !p.isSession; p = p.parentId && S.bullets[p.parentId]) { chain.push(p); if (todo.has(p.id)) break; }
+  if (!chain.length || !todo.has(chain[chain.length - 1].id)) return 0;
+  let n = 0;
+  for (const p of chain) {
+    if (b.done) {
+      if (p.done) break;
+      const ks = kidsOf(p.id).filter(k => (k.text || '').trim() || k.file);
+      if (ks.some(k => !k.done)) break;
+      p.done = true; p.doneAt = b.doneAt || new Date().toISOString(); n++;
+    } else { if (!p.done) break; p.done = false; p.doneAt = null; n++; }
+  }
+  return n;
+}
+const cascadeToast = (done, n) => { if (n) toast(done ? 'Last sub-bullet done: its to-do is checked off too' : 'Its to-do is open again', true); };
 const poolShows = (pool, id) => pool.has(id) || [...pool.values()].some(h => standIn(h).id === id);
 function todayPool(d) { // To rank + My order: undated to-dos, and dated ones overdue, active, or starting within 7 days
   const end7 = addDays(d, 7), pool = new Map();
@@ -2292,7 +2311,8 @@ function setDoneItems(ids, val) {
     const b = S.bullets[id]; if (!b || b.isSession) continue;
     if (val && !b.done) { b.done = true; b.doneAt = now; } else if (!val) { b.done = false; b.doneAt = null; }
   }
-  save(); renderAll();
+  let up = 0; for (const id of ids) up += cascadeDone(S.bullets[id]);
+  save(); renderAll(); cascadeToast(val, up);
 }
 function notesItems(ids) { // turn every person/project link on these bullets into a note link
   snap(); let n = 0;
@@ -2375,7 +2395,8 @@ content.addEventListener('change', e => {
   if (!e.target.classList.contains('ck')) return;
   const b = bulletOf(e.target); snap();
   b.done = e.target.checked; b.doneAt = b.done ? new Date().toISOString() : null;
-  save(); renderSidebar(); renderMain();
+  const up = cascadeDone(b);
+  save(); renderSidebar(); renderMain(); cascadeToast(b.done, up);
 });
 let lastTxId = null; // the bullet last edited: 📎 Attach adds after it
 content.addEventListener('focusin', e => {
@@ -2593,7 +2614,8 @@ content.addEventListener('keydown', e => {
   if (e.key === 'Enter' && mod) {
     e.preventDefault(); if (b.isSession) return;
     snap(); b.done = !b.done; b.doneAt = b.done ? new Date().toISOString() : null;
-    commit(b.id, getCaret(t)); return;
+    const up = cascadeDone(b);
+    commit(b.id, getCaret(t)); cascadeToast(b.done, up); return;
   }
   if (e.key === 'Enter') {
     e.preventDefault();
