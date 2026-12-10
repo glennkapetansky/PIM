@@ -162,7 +162,7 @@ body.sweeping,body.sweeping *{-webkit-user-select:none!important;user-select:non
 .tw{width:14px;flex:0 0 14px;text-align:center;color:var(--faint);font-size:11px;line-height:22px;user-select:none}
 .tw.has{cursor:pointer;color:var(--text);box-sizing:border-box;width:13px;flex:0 0 13px;height:13px;margin:4.5px 1px 0 0;display:flex;align-items:center;justify-content:center;border:1.5px solid var(--muted);border-radius:3px;font-size:12px;font-weight:800;line-height:1;background:var(--bg)}
 .tw.has:hover{border-color:var(--text)}
-.kidn{cursor:pointer}.kidn:hover{color:var(--text);text-decoration:underline}
+.hdn{opacity:.7}.kidn{cursor:pointer}.kidn:hover{color:var(--text);text-decoration:underline}
 .ck{margin:5px 2px 0 0;opacity:0;cursor:pointer;flex:0 0 auto}
 input[type="checkbox"]{accent-color:var(--accent)}
 .row:hover .ck,.ck.show,.ck:focus{opacity:1}
@@ -944,6 +944,11 @@ function kidsIndex(cid) {
 }
 const childList = (pid, cid) => Object.values(S.bullets).filter(x => x.containerId === cid && (x.parentId || null) === (pid || null)).sort((a, b) => a.order - b.order);
 const siblings = b => childList(b.parentId, b.containerId);
+/* Stage 17: checked sub-bullets are hidden under their parent bullet (not under a session date) unless the parent's
+   right-click menu turned on "Show checked sub-bullets" (b.showDone, synced). The parent's row says how many are hidden. */
+const hidesDone = p => !!p && !p.isSession && !p.showDone;
+const shownKids = (p, list) => hidesDone(p) ? list.filter(k => !k.done) : list;
+const visSiblings = b => { const s = siblings(b), p = b.parentId && S.bullets[b.parentId]; return hidesDone(p) ? s.filter(k => k === b || !k.done) : s; };
 function orderAfter(b) { const s = siblings(b); const n = s[s.indexOf(b) + 1]; return n ? (b.order + n.order) / 2 : b.order + 1; }
 function orderFirst(pid, cid) { const k = childList(pid, cid); return k.length ? k[0].order - 1 : 0; }
 function orderLast(pid, cid) { const k = childList(pid, cid); return k.length ? k[k.length - 1].order + 1 : 0; }
@@ -1452,7 +1457,7 @@ function metaHTML(b, kidCount) {
 
 const flatOpen = new Set(); // flat rows (Glenn To-Do, other days, Future/Done) whose sub-bullets are shown (per session; the note's own collapsed state is untouched)
 function nodeEl(b, idx, flat) { // flat: one row per item (each item shows once); its sub-bullets stay folded behind + until opened
-  const allKids = idx.get(b.id) || [], shown = flat ? flatOpen.has(b.id) : !b.collapsed, kids = flat && !shown ? [] : allKids;
+  const rawKids = idx.get(b.id) || [], allKids = shownKids(b, rawKids), hiddenN = rawKids.length - allKids.length, shown = flat ? flatOpen.has(b.id) : !b.collapsed, kids = flat && !shown ? [] : allKids;
   const n = el('div', 'node'); n.dataset.id = b.id; if (flat) n.dataset.flat = '1';
   const row = el('div', 'row' + (b.isSession ? ' session' : '') + (b.done ? ' done' : '') + (bsel.has(b.id) ? ' sel' : '')); // gathered lists mark overdue rows red (vItems, rankItem)
   const tw = el('span', 'tw');
@@ -1474,7 +1479,8 @@ function nodeEl(b, idx, flat) { // flat: one row per item (each item shows once)
   tx.dataset.ph = b.isSession ? 'Session topic (optional)' : '';
   tx.innerHTML = linkify(b.text);
   row.appendChild(tx);
-  const meta = el('span', 'meta'); meta.innerHTML = (flat ? metaHTML(b, 0) + (allKids.length && !shown ? '<span class="kidn" title="Click to show the sub-bullets">(+' + allKids.length + ')</span>' : '') : metaHTML(b, kids.length)); row.appendChild(meta);
+  const meta = el('span', 'meta'); meta.innerHTML = (flat ? metaHTML(b, 0) + (allKids.length && !shown ? '<span class="kidn" title="Click to show the sub-bullets">(+' + allKids.length + ')</span>' : '') : metaHTML(b, kids.length))
+    + (hiddenN ? '<span class="hdn" title="Checked sub-bullets are hidden. Right-click this bullet (phone: long-press its dot) → Show checked sub-bullets">✓' + hiddenN + ' hidden</span>' : ''); row.appendChild(meta);
   n.appendChild(row);
   if (b.file) { tx.dataset.ph = 'Caption'; n.appendChild(attEl(b)); }
   if (kids.length && shown) { const k = el('div', 'kids'); for (const c of kids) k.appendChild(nodeEl(c, idx)); n.appendChild(k); }
@@ -2680,14 +2686,14 @@ content.addEventListener('keydown', e => {
       const parent = S.bullets[b.parentId]; if (parent.isSession) { toast('Already at the top level under this date', false); return; }
       snap(); const ord = orderAfter(parent); b.parentId = parent.parentId; b.order = ord;
     } else {
-      const s = siblings(b), p = s[s.indexOf(b) - 1]; if (!p) { toast('Nothing above it to indent under: it is the first bullet ' + (b.parentId ? 'at this level' : 'here'), false); return; }
+      const s = visSiblings(b), p = s[s.indexOf(b) - 1]; if (!p) { toast('Nothing above it to indent under: it is the first bullet ' + (b.parentId ? 'at this level' : 'here'), false); return; }
       snap(); b.order = orderLast(p.id, cid); b.parentId = p.id; p.collapsed = false;
     }
     commit(b.id, pos); return;
   }
   if (mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault(); if (b.isSession || isRoot) return;
-    const s = siblings(b), i = s.indexOf(b), o = s[e.key === 'ArrowUp' ? i - 1 : i + 1];
+    const s = visSiblings(b), i = s.indexOf(b), o = s[e.key === 'ArrowUp' ? i - 1 : i + 1];
     if (!o || o.isSession) return;
     snap(); const tmp = b.order; b.order = o.order; o.order = tmp;
     commit(b.id, getCaret(t)); return;
@@ -2852,6 +2858,7 @@ function bulletPop(b, x, y) {
   const sub = countTree(b.id) - 1;
   const undated = !b.start && !b.end; // no dates yet: Start offers today (kept by Done or by setting an End)
   const onTodo = curView() === 'today' && liveLinks(b).some(l => l.folder === 'me');
+  const doneKids = b.isSession ? 0 : kidsOf(b.id).filter(k => k.done).length;
   pop.innerHTML = '<div style="font-weight:600;margin-bottom:4px">Dates</div>' +
     '<label>Start <input type="date" id="pStart" value="' + (b.start || (undated ? todayISO() : '')) + '"></label>' +
     '<label>End <input type="date" id="pEnd" value="' + (b.end || '') + '"></label>' +
@@ -2860,6 +2867,7 @@ function bulletPop(b, x, y) {
     '<div style="font-weight:600;margin:10px 0 4px">Links and place</div>' +
     '<label>Link to <select id="pLink"><option value="">choose…</option>' + folderOptions(new Set(liveLinks(b).map(l => l.folder))) + '</select></label>' +
     '<label>Move to <select id="pMove"><option value="">choose…</option>' + moveOptions(b.containerId) + '</select></label>' +
+    (doneKids ? '<div class="btns" style="margin-top:6px"><button id="pShowDone">' + (b.showDone ? 'Hide checked sub-bullets' : 'Show checked sub-bullets (' + doneKids + ')') + '</button></div>' : '') +
     (onTodo ? '<div class="btns" style="margin-top:6px"><button id="pOffTodo" title="Remove the Me link">Remove from ' + TODO_LABEL + '</button></div>' : '') +
     '<div class="btns"><button id="pDel" class="danger">Delete' + (sub ? ' (+' + plural(sub, 'sub-bullet') + ')' : '') + '</button>' +
     '<span style="flex:1"></span><button id="pClear">Clear dates</button><button id="pDone" class="primary">Done</button></div>';
@@ -2877,6 +2885,10 @@ function bulletPop(b, x, y) {
   $('#pLink').onchange = () => { const v = $('#pLink').value; if (!v) return; snap(); addLink(b, v); save(); closePop(); renderAll(); };
   $('#pMove').onchange = () => { const v = $('#pMove').value; if (!v) return; popFor = null; closePop(); moveToContainer([b.id], v); };
   $('#pDel').onclick = () => { popFor = null; closePop(); deleteItems([b.id]); };
+  if (doneKids) $('#pShowDone').onclick = () => {
+    snap(); if (b.showDone) delete b.showDone; else { b.showDone = true; b.collapsed = false; flatOpen.add(b.id); }
+    save(); closePop(); renderAll();
+  };
   if (onTodo) $('#pOffTodo').onclick = () => {
     snap(); removeLink(b, 'me'); save(); closePop(); renderAll();
     toast('Removed from ' + TODO_LABEL);
